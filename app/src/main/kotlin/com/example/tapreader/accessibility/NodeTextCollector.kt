@@ -17,9 +17,18 @@ object NodeTextCollector {
     data class Result(
         val text: String,
         val bounds: Rect,
+        val textSource: TextSource,
     )
 
-    fun collect(root: AccessibilityNodeInfo, density: Float, screenBounds: Rect? = null): Result {
+    enum class TextSource { NODE_TREE, EVENT, ANCESTOR, NONE }
+
+    fun collect(
+        root: AccessibilityNodeInfo,
+        density: Float,
+        screenBounds: Rect? = null,
+        eventText: List<String> = emptyList(),
+        eventContentDescription: String? = null,
+    ): Result {
         val strings = LinkedHashSet<String>()
         val candidates = ArrayList<BoundsCandidate>()
         val rootBounds = Rect().also(root::getBoundsInScreen)
@@ -27,7 +36,12 @@ object NodeTextCollector {
 
         visit(root, rootBounds, density, 0, strings, candidates, nodeCounter)
 
-        val text = strings.joinToString("\n").trim()
+        val nodeText = strings.joinToString("\n").trim()
+        val eventStrings = LinkedHashSet<String>().apply {
+            eventText.forEach { addIfUseful(this, it) }
+            addIfUseful(this, eventContentDescription)
+        }
+        val eventLabel = eventStrings.joinToString("\n").trim()
         val childBounds = candidates
             .filter { it.area > 0L && !it.bounds.isEmpty }
             .maxWithOrNull(
@@ -38,39 +52,81 @@ object NodeTextCollector {
             ?.bounds
 
         val rootIsAvatarLike = isSmallSquare(rootBounds, density)
-        val ancestorBounds = if (childBounds == null && !rootIsAvatarLike) {
-            findNearestUsefulAncestorBounds(root, density, screenBounds)
-        } else {
-            null
+        val ancestorInfo = findNearestUsefulAncestorInfo(
+            root = root,
+            density = density,
+            screenBounds = screenBounds,
+            findBounds = childBounds == null && !rootIsAvatarLike,
+            findText = nodeText.isBlank() && eventLabel.isBlank() && !rootIsAvatarLike,
+        )
+        val textSource = when {
+            nodeText.isNotBlank() -> TextSource.NODE_TREE
+            eventLabel.isNotBlank() -> TextSource.EVENT
+            ancestorInfo.text.isNotBlank() -> TextSource.ANCESTOR
+            else -> TextSource.NONE
+        }
+        val text = when (textSource) {
+            TextSource.NODE_TREE -> nodeText
+            TextSource.EVENT -> eventLabel
+            TextSource.ANCESTOR -> ancestorInfo.text
+            TextSource.NONE -> ""
         }
         val selectedBounds = childBounds
-            ?: ancestorBounds
+            ?: ancestorInfo.bounds
             ?: if (isPlausibleStandaloneArea(rootBounds, density, screenBounds)) rootBounds else Rect()
 
-        // 【微信兼容注释】微信文本叶节点可能 text 为空且 bounds 为 0；
-        // 此时只沿父链找最近的可用消息容器边界，不读取兄弟消息文本。
-        return Result(text, Rect(selectedBounds))
+        // Some WeChat text leaves expose no label or bounds. The fallback reads
+        // only direct labels and geometry on the clicked node's ancestor chain.
+        return Result(text, Rect(selectedBounds), textSource)
     }
 
-    private fun findNearestUsefulAncestorBounds(
+    /**
+     * A clicked container may expose its label only on an accessibility ancestor.
+     * Read direct ancestor labels only; never walk ancestor children, which could
+     * include neighboring rows and unrelated controls.
+     */
+    private fun findNearestUsefulAncestorInfo(
         root: AccessibilityNodeInfo,
         density: Float,
         screenBounds: Rect?,
-    ): Rect? {
+        findBounds: Boolean,
+        findText: Boolean,
+    ): AncestorInfo {
         var ancestor = try {
             root.parent
         } catch (_: RuntimeException) {
             null
         }
         var depth = 0
+        var text = ""
+        var bounds: Rect? = null
         while (ancestor != null && depth < MAX_ANCESTORS) {
             var next: AccessibilityNodeInfo? = null
-            var found: Rect? = null
             try {
-                val bounds = Rect().also(ancestor::getBoundsInScreen)
-                if (isPlausibleStandaloneArea(bounds, density, screenBounds)) {
-                    found = Rect(bounds)
-                } else {
+                if (findText && text.isBlank()) {
+                    val ancestorStrings = LinkedHashSet<String>()
+                    addIfUseful(ancestorStrings, ancestor.text?.toString())
+                    addIfUseful(ancestorStrings, ancestor.contentDescription?.toString())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        addIfUseful(ancestorStrings, ancestor.hintText?.toString())
+                    }
+                    text = ancestorStrings.joinToString("\n").trim()
+                }
+
+                if (findBounds && bounds == null) {
+                    val candidate = try {
+                        Rect().also(ancestor::getBoundsInScreen)
+                    } catch (_: RuntimeException) {
+                        Rect()
+                    }
+                    if (isPlausibleStandaloneArea(candidate, density, screenBounds)) {
+                        bounds = Rect(candidate)
+                    }
+                }
+
+                val textFound = text.isNotBlank() || !findText
+                val boundsFound = bounds != null || !findBounds
+                if (!textFound || !boundsFound) {
                     next = try {
                         ancestor.parent
                     } catch (_: RuntimeException) {
@@ -80,12 +136,14 @@ object NodeTextCollector {
             } finally {
                 recycleNode(ancestor)
             }
-            if (found != null) return found
+            if ((text.isNotBlank() || !findText) && (bounds != null || !findBounds)) break
             ancestor = next
             depth++
         }
-        return null
+        return AncestorInfo(text, bounds)
     }
+
+    private data class AncestorInfo(val text: String, val bounds: Rect?)
 
     private data class BoundsCandidate(
         val bounds: Rect,
@@ -181,6 +239,13 @@ object NodeTextCollector {
         if (value in NON_CONTENT_LABELS) return
         if (TIME_ONLY.matches(value)) return
         destination += value
+    }
+
+    fun collectEventText(eventText: List<String>, eventContentDescription: String?): String {
+        val strings = LinkedHashSet<String>()
+        eventText.forEach { addIfUseful(strings, it) }
+        addIfUseful(strings, eventContentDescription)
+        return strings.joinToString("\n").trim()
     }
 
     @Suppress("DEPRECATION")

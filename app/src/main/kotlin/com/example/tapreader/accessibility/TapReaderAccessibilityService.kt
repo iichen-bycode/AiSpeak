@@ -42,19 +42,27 @@ class TapReaderAccessibilityService : AccessibilityService() {
         lastAcceptedClickAt = now
 
         Log.i(TAG, "View click event package=$targetPackage, class=${event.className}")
+        val eventText = event.text.map { it?.toString().orEmpty() }
+        val eventContentDescription = event.contentDescription?.toString()
         val source = try {
             event.source
         } catch (_: RuntimeException) {
             null
         }
         if (source == null) {
-            Log.w(TAG, "Click event has no source node; cannot determine a safe OCR region")
-            speech.speak(NO_TEXT)
+            val fallbackText = NodeTextCollector.collectEventText(eventText, eventContentDescription)
+            if (fallbackText.isNotBlank()) {
+                Log.i(TAG, "Click event supplied accessible text without a source node")
+                speech.speak(fallbackText)
+            } else {
+                Log.w(TAG, "Click event has no source node or accessible event text")
+                speech.speak(NO_TEXT)
+            }
             return
         }
 
         try {
-            handleClickedNode(source, targetPackage)
+            handleClickedNode(source, targetPackage, eventText, eventContentDescription)
         } finally {
             recycleNode(source)
         }
@@ -63,14 +71,23 @@ class TapReaderAccessibilityService : AccessibilityService() {
     private fun handleClickedNode(
         root: AccessibilityNodeInfo,
         targetPackage: String,
+        eventText: List<String>,
+        eventContentDescription: String?,
     ) {
         val metrics = resources.displayMetrics
         val screenBounds = Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
-        val collected = NodeTextCollector.collect(root, metrics.density, screenBounds)
+        val collected = NodeTextCollector.collect(
+            root = root,
+            density = metrics.density,
+            screenBounds = screenBounds,
+            eventText = eventText,
+            eventContentDescription = eventContentDescription,
+        )
         Log.i(
             TAG,
             "Node collection textPresent=${collected.text.isNotBlank()}, " +
-                "bounds=${collected.bounds.flattenToString()}, package=$targetPackage",
+                "textSource=${collected.textSource}, bounds=${collected.bounds.flattenToString()}, " +
+                "sourceClass=${root.className}, childCount=${root.childCount}, package=$targetPackage",
         )
         if (collected.text.isNotBlank()) {
             // 【无障碍优先】有效节点文字直接播报，不启动 MediaProjection 或 OCR。
@@ -88,8 +105,8 @@ class TapReaderAccessibilityService : AccessibilityService() {
             return
         }
         if (bounds.isEmpty) {
-            // 【微信兼容注释】Canvas 绘制的微信消息可能没有节点文字和 bounds。
-            // 不启用触摸探索读取原始坐标，避免改变系统的全局触控路由。
+            // Some custom-drawn views expose neither text nor geometry, including some WeChat rows.
+            // Do not enable touch exploration or intercept touch input just to guess an OCR region.
             Log.w(TAG, "No node text and no usable screen bounds; cannot determine a safe OCR region")
             speech.speak(NO_TEXT)
             return
