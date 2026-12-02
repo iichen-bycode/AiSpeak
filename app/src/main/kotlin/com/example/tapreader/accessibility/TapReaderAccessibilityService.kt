@@ -18,7 +18,7 @@ import com.example.tapreader.ocr.OcrTextCleaner
 import com.example.tapreader.tts.SpeechController
 import java.util.concurrent.atomic.AtomicBoolean
 
-class TextPickAccessibilityService : AccessibilityService() {
+class TapReaderAccessibilityService : AccessibilityService() {
     private var lastAcceptedClickAt = 0L
     private lateinit var speech: SpeechController
 

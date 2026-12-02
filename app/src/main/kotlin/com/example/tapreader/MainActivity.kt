@@ -19,7 +19,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
-import com.example.tapreader.accessibility.TextPickAccessibilityService
+import com.example.tapreader.accessibility.TapReaderAccessibilityService
 import com.example.tapreader.capture.ScreenCaptureService
 import com.example.tapreader.core.ReaderPrefs
 import com.example.tapreader.ocr.OcrEngineProvider
@@ -236,7 +236,7 @@ class MainActivity : AppCompatActivity() {
             ) != 1
         ) return false
 
-        val target = ComponentName(this, TextPickAccessibilityService::class.java)
+        val target = ComponentName(this, TapReaderAccessibilityService::class.java)
         // Some OEM AccessibilityManager implementations omit an already-enabled
         // service from getEnabledAccessibilityServiceList(). The user-controlled
         // secure setting is the authoritative enabled-component list.

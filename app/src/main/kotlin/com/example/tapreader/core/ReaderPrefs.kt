@@ -5,7 +5,7 @@ import android.content.Context
 object ReaderPrefs {
     const val FILE_NAME = "reader_preferences"
     const val KEY_OCR_ENABLED = "ocr_enabled"
-    private const val KEY_SCREEN_CAPTURE_AUTO_PROMPTED = "legacy_capture_auto_prompted"
+    private const val KEY_SCREEN_CAPTURE_AUTO_PROMPTED = "screen_capture_auto_prompted"
 
     fun isOcrEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
