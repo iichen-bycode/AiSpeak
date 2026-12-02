@@ -5,4 +5,7 @@
     <string name="capture_channel_name">离线文字识别</string>
     <string name="capture_notification_title">点读助手正在等待识别</string>
     <string name="capture_notification_text">屏幕图像只在本机临时处理，关闭 OCR 开关即可停止。</string>
+    <string name="accessibility_status_channel_name">无障碍服务状态</string>
+    <string name="accessibility_status_notification_title">点读助手正在后台运行</string>
+    <string name="accessibility_status_notification_text">无障碍点读服务已开启。点击打开点读助手。</string>
 </resources>

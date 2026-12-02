@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import com.example.tapreader.core.ReaderPrefs
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,7 +67,16 @@ class SpeechController(context: Context) {
         }
         val utteranceId = "tap-reader-" + System.nanoTime()
         if (onDone != null) completionCallbacks[utteranceId] = onDone
-        val result = engine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val tts = engine
+        if (tts == null) {
+            completionCallbacks.remove(utteranceId)
+            return
+        }
+        val speechRateResult = tts.setSpeechRate(ReaderPrefs.getSpeechRate(appContext))
+        if (speechRateResult == TextToSpeech.ERROR) {
+            Log.w(TAG, "TTS engine rejected the configured speech rate")
+        }
+        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (result == TextToSpeech.ERROR || result == null) {
             completionCallbacks.remove(utteranceId)
             Log.e(TAG, "TTS rejected an utterance")

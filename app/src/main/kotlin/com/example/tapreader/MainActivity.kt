@@ -1,18 +1,24 @@
 package com.example.tapreader
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
 import android.view.accessibility.AccessibilityManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,11 +30,15 @@ import com.example.tapreader.accessibility.TapReaderAccessibilityService
 import com.example.tapreader.capture.ScreenCaptureService
 import com.example.tapreader.core.ReaderPrefs
 import com.example.tapreader.ocr.OcrEngineProvider
+import com.example.tapreader.tts.SpeechRatePreviewPlayer
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var accessibilityStatus: TextView
+    private lateinit var accessibilityIndicator: WindmillIndicatorView
     private lateinit var ocrSwitch: SwitchCompat
     private var updatingSwitch = false
+    private var accessibilitySettingsAutoOpened = false
+    private var accessibilitySettingsLaunchInFlight = false
     private var captureAutoPromptScheduled = false
     private var captureRecoveryScheduled = false
     private var captureRequestInFlight = false
@@ -57,8 +67,25 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (!granted) {
+                showMessage("未允许通知权限，后台服务仍会运行，但通知栏不会显示服务状态")
+            }
+        }
+
+    private val accessibilitySettingsLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            accessibilitySettingsLaunchInFlight = false
+            updateAccessibilityStatus()
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        accessibilitySettingsAutoOpened =
+            savedInstanceState?.getBoolean(STATE_ACCESSIBILITY_SETTINGS_AUTO_OPENED) ?: false
+        accessibilitySettingsLaunchInFlight =
+            savedInstanceState?.getBoolean(STATE_ACCESSIBILITY_SETTINGS_IN_FLIGHT) ?: false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Stop a MediaProjection session left by an older app build; Android 11+ uses takeScreenshot.
             stopService(Intent(this, ScreenCaptureService::class.java))
@@ -69,6 +96,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateAccessibilityStatus()
+        maybeOpenAccessibilitySettingsOnEntry()
+        maybeRequestNotificationPermission()
         setOcrSwitch(ReaderPrefs.isOcrEnabled(this))
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             maybeRequestCaptureAfterAccessibilityEnabled()
@@ -90,44 +119,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(
+            STATE_ACCESSIBILITY_SETTINGS_AUTO_OPENED,
+            accessibilitySettingsAutoOpened && (isChangingConfigurations || accessibilitySettingsLaunchInFlight),
+        )
+        outState.putBoolean(STATE_ACCESSIBILITY_SETTINGS_IN_FLIGHT, accessibilitySettingsLaunchInFlight)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !accessibilitySettingsLaunchInFlight) {
+            accessibilitySettingsAutoOpened = false
+        }
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            !isReaderServiceEnabled() ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ReaderPrefs.wasNotificationPermissionPrompted(this)
+        ) return
+
+        ReaderPrefs.setNotificationPermissionPrompted(this, true)
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private fun buildScreen() {
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(32), dp(24), dp(24))
             setBackgroundColor(0xFFF5F7F6.toInt())
         }
+        scrollView.addView(
+            root,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
+        )
 
-        val heading = TextView(this).apply {
-            text = "点读助手"
-            textSize = 28f
-            setTextColor(0xFF17352F.toInt())
-            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        val indicatorContainer = FrameLayout(this)
+        accessibilityIndicator = WindmillIndicatorView(this).apply {
+            isFocusable = true
+            setOnClickListener { onWindmillClicked() }
         }
-        root.addView(heading, fullWidth())
-
-        val intro = TextView(this).apply {
-            text = "点击要朗读的内容。有无障碍文字时直接播报；文字为空且 OCR 已开启时，自动使用本机离线 OCR。"
-            textSize = 18f
-            setTextColor(0xFF42534E.toInt())
-            setPadding(0, dp(12), 0, dp(24))
-        }
-        root.addView(intro, fullWidth())
-
-        accessibilityStatus = TextView(this).apply {
-            textSize = 18f
-            setTextColor(0xFF17352F.toInt())
-        }
-        root.addView(accessibilityStatus, fullWidth())
-
-        val accessibilityButton = android.widget.Button(this).apply {
-            text = "打开无障碍设置"
-            textSize = 18f
-            minHeight = dp(56)
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        }
-        root.addView(accessibilityButton, fullWidthWithTopMargin(10))
+        indicatorContainer.addView(
+            accessibilityIndicator,
+            FrameLayout.LayoutParams(dp(176), dp(176), Gravity.CENTER),
+        )
+        root.addView(
+            indicatorContainer,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(208)),
+        )
 
         ocrSwitch = SwitchCompat(this).apply {
             text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -147,18 +193,58 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(ocrSwitch, fullWidthWithTopMargin(24))
 
-        val privacy = TextView(this).apply {
-            text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                "隐私说明：Android 11+ 通过无障碍服务按需截取单帧，在本机离线识别，不保存、不上传聊天图像。"
-            } else {
-                "隐私说明：Android 7–10 通过系统“录制或投射内容”授权截取单帧，在本机离线识别，不保存、不上传。"
-            }
-            textSize = 16f
-            setTextColor(0xFF52615C.toInt())
+        val speechRateLabel = TextView(this).apply {
+            textSize = 20f
+            setTextColor(0xFF17352F.toInt())
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
             setPadding(0, dp(12), 0, 0)
         }
-        root.addView(privacy, fullWidth())
-        setContentView(root)
+        root.addView(speechRateLabel, fullWidthWithTopMargin(16))
+
+        val speechRateSeekBar = SeekBar(this).apply {
+            max = ReaderPrefs.SPEECH_RATE_STEP_COUNT
+            contentDescription = "语音播放速度"
+            minHeight = dp(64)
+            splitTrack = false
+            progressDrawable = ContextCompat.getDrawable(
+                this@MainActivity,
+                R.drawable.speech_rate_progress,
+            )
+            thumb = ContextCompat.getDrawable(this@MainActivity, R.drawable.speech_rate_thumb)
+            // Keep the whole 36dp thumb inside the view at both minimum and maximum values.
+            setPadding(dp(24), 0, dp(24), 0)
+            progress = ReaderPrefs.speechRateToProgress(ReaderPrefs.getSpeechRate(this@MainActivity))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val rate = ReaderPrefs.speechRateFromProgress(progress)
+                    speechRateLabel.text = speechRateLabelText(rate)
+                    if (fromUser) ReaderPrefs.setSpeechRate(this@MainActivity, rate)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    SpeechRatePreviewPlayer.play(
+                        this@MainActivity,
+                        ReaderPrefs.getSpeechRate(this@MainActivity),
+                    )
+                }
+            })
+        }
+        root.addView(
+            speechRateSeekBar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(72)),
+        )
+
+        val speechRateHint = TextView(this).apply {
+            text = "拖动滑块调整（0.5×–2.0×，每档 0.1×），影响后续播报"
+            textSize = 15f
+            setTextColor(0xFF52615C.toInt())
+        }
+        root.addView(speechRateHint, fullWidth())
+        speechRateLabel.text = speechRateLabelText(ReaderPrefs.getSpeechRate(this))
+
+        setContentView(scrollView)
     }
 
     private fun enableOcrFallback() {
@@ -169,7 +255,7 @@ class MainActivity : AppCompatActivity() {
                 .setMessage("OCR 兜底需要点读助手无障碍服务触发点击拾取。")
                 .setNegativeButton("稍后") { _, _ -> }
                 .setPositiveButton("打开设置") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    openAccessibilitySettings()
                 }
                 .show()
             return
@@ -243,15 +329,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateAccessibilityStatus() {
-        val enabled = isReaderServiceEnabled()
-        accessibilityStatus.text = if (enabled) {
-            "无障碍服务：已开启"
-        } else {
-            "无障碍服务：尚未开启"
+        setAccessibilityUiEnabled(isReaderServiceEnabled())
+    }
+
+    private fun setAccessibilityUiEnabled(enabled: Boolean) {
+        if (::accessibilityIndicator.isInitialized) accessibilityIndicator.setServiceEnabled(enabled)
+    }
+
+    private fun onWindmillClicked() {
+        if (!isReaderServiceEnabled()) {
+            setAccessibilityUiEnabled(false)
+            openAccessibilitySettings()
+            return
         }
-        accessibilityStatus.setTextColor(
-            if (enabled) 0xFF176B5B.toInt() else 0xFF9B3D2E.toInt()
-        )
+
+        if (TapReaderAccessibilityService.requestDisable()) {
+            setAccessibilityUiEnabled(false)
+        } else {
+            // The secure setting may still report enabled while the service is reconnecting.
+            openAccessibilitySettings()
+        }
+    }
+
+    private fun maybeOpenAccessibilitySettingsOnEntry() {
+        if (accessibilitySettingsAutoOpened) return
+        accessibilitySettingsAutoOpened = true
+        if (!isReaderServiceEnabled()) {
+            openAccessibilitySettings()
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        accessibilitySettingsLaunchInFlight = true
+        try {
+            accessibilitySettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (error: RuntimeException) {
+            accessibilitySettingsLaunchInFlight = false
+            showMessage("无法打开无障碍设置")
+        }
     }
 
     private fun isReaderServiceEnabled(): Boolean {
@@ -294,6 +409,9 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
+    private fun speechRateLabelText(rate: Float): String =
+        String.format(Locale.ROOT, "语音播放速度：%.1f×", rate)
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun fullWidth(): LinearLayout.LayoutParams =
@@ -303,6 +421,8 @@ class MainActivity : AppCompatActivity() {
         fullWidth().apply { topMargin = dp(marginDp) }
 
     companion object {
+        private const val STATE_ACCESSIBILITY_SETTINGS_AUTO_OPENED = "accessibility_settings_auto_opened"
+        private const val STATE_ACCESSIBILITY_SETTINGS_IN_FLIGHT = "accessibility_settings_in_flight"
         private const val SESSION_STATE_CHECK_DELAY_MS = 1_500L
         private const val CAPTURE_AUTO_PROMPT_DELAY_MS = 500L
     }

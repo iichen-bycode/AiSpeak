@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TapTextReader"
+rootProject.name = "点读助手"
 include(":app")

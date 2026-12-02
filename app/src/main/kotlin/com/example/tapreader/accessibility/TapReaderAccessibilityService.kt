@@ -1,13 +1,21 @@
 package com.example.tapreader.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.app.NotificationCompat
+import com.example.tapreader.MainActivity
+import com.example.tapreader.R
 import com.example.tapreader.capture.AccessibilityScreenshotCapturer
 import com.example.tapreader.capture.CapturedRoi
 import com.example.tapreader.capture.ScreenCaptureService
@@ -17,18 +25,22 @@ import com.example.tapreader.ocr.OcrResult
 import com.example.tapreader.ocr.OcrTextLine
 import com.example.tapreader.ocr.OcrTextCleaner
 import com.example.tapreader.tts.SpeechController
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 class TapReaderAccessibilityService : AccessibilityService() {
     private var lastAcceptedClickAt = 0L
+    private var keepAliveForegroundStarted = false
     private lateinit var speech: SpeechController
     private lateinit var screenshotCapturer: AccessibilityScreenshotCapturer
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = WeakReference(this)
         Log.i(TAG, "Accessibility service connected; OCR enabled=${ReaderPrefs.isOcrEnabled(this)}")
         speech = SpeechController(this)
         screenshotCapturer = AccessibilityScreenshotCapturer(this)
+        startKeepAliveNotification()
         if (ReaderPrefs.isOcrEnabled(this)) OcrEngineProvider.warmUp(this)
     }
 
@@ -37,9 +49,7 @@ class TapReaderAccessibilityService : AccessibilityService() {
         val targetPackage = event.packageName?.toString().orEmpty()
         if (targetPackage == packageName) return
 
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastAcceptedClickAt < CLICK_COOLDOWN_MS) return
-        lastAcceptedClickAt = now
+        if (!acceptClickRead()) return
 
         Log.i(TAG, "View click event package=$targetPackage, class=${event.className}")
         val eventText = event.text.map { it?.toString().orEmpty() }
@@ -96,6 +106,13 @@ class TapReaderAccessibilityService : AccessibilityService() {
         }
 
         handleOcrFallback(collected.bounds, targetPackage)
+    }
+
+    private fun acceptClickRead(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAcceptedClickAt < CLICK_COOLDOWN_MS) return false
+        lastAcceptedClickAt = now
+        return true
     }
 
     private fun handleOcrFallback(bounds: Rect, targetPackage: String) {
@@ -246,8 +263,16 @@ class TapReaderAccessibilityService : AccessibilityService() {
         if (::speech.isInitialized) speech.stop()
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        clearActiveInstance()
+        stopKeepAliveNotification()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        clearActiveInstance()
         if (::speech.isInitialized) speech.shutdown()
+        stopKeepAliveNotification()
         OcrEngineProvider.release()
         stopService(Intent(this, ScreenCaptureService::class.java))
         super.onDestroy()
@@ -258,10 +283,106 @@ class TapReaderAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) node.recycle()
     }
 
+    private fun startKeepAliveNotification() {
+        createKeepAliveNotificationChannel()
+        val notification = NotificationCompat.Builder(this, STATUS_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle(getString(R.string.accessibility_status_notification_title))
+            .setContentText(getString(R.string.accessibility_status_notification_text))
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    STATUS_NOTIFICATION_REQUEST_CODE,
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+            .build()
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    STATUS_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Older Android releases don't know the specialUse type added in API 34.
+                startForeground(
+                    STATUS_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE,
+                )
+            } else {
+                startForeground(STATUS_NOTIFICATION_ID, notification)
+            }
+            keepAliveForegroundStarted = true
+            Log.i(TAG, "Persistent accessibility status notification started")
+        } catch (error: RuntimeException) {
+            // A platform or OEM restriction should not take down the accessibility service.
+            Log.w(TAG, "Could not promote the accessibility service to foreground", error)
+            try {
+                getSystemService(NotificationManager::class.java).notify(STATUS_NOTIFICATION_ID, notification)
+            } catch (notificationError: RuntimeException) {
+                Log.w(TAG, "Could not post the accessibility status notification", notificationError)
+            }
+        }
+    }
+
+    private fun createKeepAliveNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(
+            STATUS_CHANNEL_ID,
+            getString(R.string.accessibility_status_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.accessibility_status_notification_text)
+            setShowBadge(false)
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    private fun stopKeepAliveNotification() {
+        if (keepAliveForegroundStarted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            keepAliveForegroundStarted = false
+        }
+        getSystemService(NotificationManager::class.java).cancel(STATUS_NOTIFICATION_ID)
+    }
+
+    private fun clearActiveInstance() {
+        if (activeInstance?.get() === this) activeInstance = null
+    }
+
     companion object {
         private const val TAG = "TapReaderAccessibility"
+        private const val STATUS_CHANNEL_ID = "accessibility_service_status"
+        private const val STATUS_NOTIFICATION_ID = 7001
+        private const val STATUS_NOTIFICATION_REQUEST_CODE = 7001
         private const val CLICK_COOLDOWN_MS = 300L
-        private const val NO_TEXT = "没有识别到文字"
+        private const val NO_TEXT = ""
         private const val NO_FALLBACK = "无法开启文字识别兜底"
+
+        @Volatile
+        private var activeInstance: WeakReference<TapReaderAccessibilityService>? = null
+
+        internal fun requestDisable(): Boolean {
+            val service = activeInstance?.get() ?: return false
+            return try {
+                service.disableSelf()
+                true
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Could not disable accessibility service from the app", error)
+                false
+            }
+        }
     }
+
 }
