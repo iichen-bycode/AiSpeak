@@ -5,6 +5,7 @@ import android.content.Context
 object ReaderPrefs {
     const val FILE_NAME = "reader_preferences"
     const val KEY_OCR_ENABLED = "ocr_enabled"
+    private const val KEY_LEGACY_CAPTURE_AUTO_PROMPTED = "legacy_capture_auto_prompted"
 
     fun isOcrEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
@@ -14,6 +15,17 @@ object ReaderPrefs {
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_OCR_ENABLED, enabled)
+            .apply()
+    }
+
+    fun wasLegacyCaptureAutoPrompted(context: Context): Boolean =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LEGACY_CAPTURE_AUTO_PROMPTED, false)
+
+    fun setLegacyCaptureAutoPrompted(context: Context, prompted: Boolean) {
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LEGACY_CAPTURE_AUTO_PROMPTED, prompted)
             .apply()
     }
 

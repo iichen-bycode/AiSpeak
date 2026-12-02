@@ -14,7 +14,7 @@ Kotlin / AndroidX 应用，最低支持 Android 7.0（API 24）。先使用无�
 
 1. 使用 Android Studio 和 JDK 17 打开项目，连接 Android API 24+ 真机并构建 debug variant。
 2. 打开应用，进入系统无障碍设置，手动启用“点读助手”。
-3. 开启“OCR 文字识别兜底”。Android 7–10 会显示系统屏幕捕获授权；Android 11+ 不需要该授权。
+3. 开启无障碍服务后返回应用。Android 7–10 会自动显示系统屏幕捕获授权；若拒绝，可通过“OCR 文字识别兜底”开关重新申请。Android 11+ 不需要该授权。
 4. 返回目标应用，点击想朗读的内容。节点有文字时直接播报；节点文字为空且有有效边界时才截图、裁剪并离线识别。
 
 命令行构建：`gradlew.bat assembleDebug`（Windows）或 `./gradlew assembleDebug`。

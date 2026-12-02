@@ -29,12 +29,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accessibilityStatus: TextView
     private lateinit var ocrSwitch: SwitchCompat
     private var updatingSwitch = false
+    private var legacyAutoPromptScheduled = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val projectionPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val data = result.data
             if (result.resultCode == Activity.RESULT_OK && data != null) {
+                ReaderPrefs.setLegacyCaptureAutoPrompted(this, true)
                 ReaderPrefs.setOcrEnabled(this, true)
                 OcrEngineProvider.warmUp(this)
                 val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
@@ -61,6 +63,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateAccessibilityStatus()
         setOcrSwitch(ReaderPrefs.isOcrEnabled(this))
+        maybeRequestLegacyCaptureAfterAccessibilityEnabled()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
             ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive()
         ) {
@@ -155,23 +158,52 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            val projectionManager =
-                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            AlertDialog.Builder(this)
-                .setTitle("开启离线 OCR 文字识别")
-                .setMessage("Android 7–10 需要系统允许截取屏幕，才能识别无障碍节点读不到的文字。只在点击且节点文字为空时获取一帧，并在本机离线处理。")
-                .setNegativeButton("取消") { _, _ -> setOcrSwitch(false) }
-                .setPositiveButton("继续") { _, _ ->
-                    projectionPermission.launch(projectionManager.createScreenCaptureIntent())
-                }
-                .setOnCancelListener { setOcrSwitch(false) }
-                .show()
+            // Manual retry after an automatic request was denied or cancelled.
+            ReaderPrefs.setLegacyCaptureAutoPrompted(this, true)
+            showLegacyCaptureExplanation()
             return
         }
         ReaderPrefs.setOcrEnabled(this, true)
         OcrEngineProvider.warmUp(this)
         setOcrSwitch(true)
         showMessage("本机 OCR 已开启，无需录屏或投屏授权")
+    }
+
+    private fun maybeRequestLegacyCaptureAfterAccessibilityEnabled() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+            !isReaderServiceEnabled() ||
+            ReaderPrefs.isOcrEnabled(this) ||
+            ReaderPrefs.wasLegacyCaptureAutoPrompted(this) ||
+            legacyAutoPromptScheduled
+        ) return
+
+        legacyAutoPromptScheduled = true
+        mainHandler.postDelayed({
+            legacyAutoPromptScheduled = false
+            if (isFinishing || !isReaderServiceEnabled() || ReaderPrefs.isOcrEnabled(this) ||
+                ReaderPrefs.wasLegacyCaptureAutoPrompted(this)
+            ) return@postDelayed
+
+            // Android 7–10 need system consent before a third-party OCR engine can receive screen pixels.
+            ReaderPrefs.setLegacyCaptureAutoPrompted(this, true)
+            launchLegacyCapturePermission()
+        }, LEGACY_AUTO_PROMPT_DELAY_MS)
+    }
+
+    private fun showLegacyCaptureExplanation() {
+        AlertDialog.Builder(this)
+            .setTitle("开启离线 OCR 文字识别")
+            .setMessage("Android 7–10 需要系统允许截取屏幕，才能识别无障碍节点读不到的文字。只在点击且节点文字为空时获取一帧，并在本机离线处理。")
+            .setNegativeButton("取消") { _, _ -> setOcrSwitch(false) }
+            .setPositiveButton("继续") { _, _ -> launchLegacyCapturePermission() }
+            .setOnCancelListener { setOcrSwitch(false) }
+            .show()
+    }
+
+    private fun launchLegacyCapturePermission() {
+        val projectionManager =
+            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionPermission.launch(projectionManager.createScreenCaptureIntent())
     }
 
     private fun disableOcrFallback() {
@@ -246,6 +278,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val SESSION_STATE_CHECK_DELAY_MS = 1_500L
+        private const val LEGACY_AUTO_PROMPT_DELAY_MS = 500L
     }
 
 }
