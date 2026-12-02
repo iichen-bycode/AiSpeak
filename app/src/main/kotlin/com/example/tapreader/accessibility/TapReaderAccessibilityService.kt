@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.tapreader.capture.AccessibilityScreenshotCapturer
 import com.example.tapreader.capture.CapturedRoi
 import com.example.tapreader.capture.ScreenCaptureService
 import com.example.tapreader.core.ReaderPrefs
@@ -21,11 +22,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TapReaderAccessibilityService : AccessibilityService() {
     private var lastAcceptedClickAt = 0L
     private lateinit var speech: SpeechController
+    private lateinit var screenshotCapturer: AccessibilityScreenshotCapturer
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i(TAG, "Accessibility service connected; OCR enabled=${ReaderPrefs.isOcrEnabled(this)}")
         speech = SpeechController(this)
+        screenshotCapturer = AccessibilityScreenshotCapturer(this)
         if (ReaderPrefs.isOcrEnabled(this)) OcrEngineProvider.warmUp(this)
     }
 
@@ -138,12 +141,18 @@ class TapReaderAccessibilityService : AccessibilityService() {
                 speech.speak(cleaned.ifBlank { NO_TEXT })
             }
         }
-        // All supported Android versions use the user's MediaProjection grant.
-        // Accessibility only supplies the normal click event and node bounds; no
-        // touch-exploration mode or raw touchscreen interception is requested.
-        val captureAccepted = ScreenCaptureService.capture(bounds, targetPackage) { bitmap, failure ->
-            val region = bitmap?.let { CapturedRoi(it, it.width / 2, it.height / 2) }
-            onCaptured(region, failure?.name)
+        val captureAccepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 11+ uses the AccessibilityService screenshot capability; no MediaProjection dialog.
+            screenshotCapturer.capture(bounds, targetPackage, bounds.centerX(), bounds.centerY()) { region, failure ->
+                onCaptured(region, failure?.name)
+            }
+            true
+        } else {
+            // Android 7–10 need the user's MediaProjection grant for a screen frame.
+            ScreenCaptureService.capture(bounds, targetPackage) { bitmap, failure ->
+                val region = bitmap?.let { CapturedRoi(it, it.width / 2, it.height / 2) }
+                onCaptured(region, failure?.name)
+            }
         }
 
         if (!captureAccepted && callbackSent.compareAndSet(false, true)) {

@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -58,6 +59,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Stop a MediaProjection session left by an older app build; Android 11+ uses takeScreenshot.
+            stopService(Intent(this, ScreenCaptureService::class.java))
+        }
         buildScreen()
     }
 
@@ -65,8 +70,11 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateAccessibilityStatus()
         setOcrSwitch(ReaderPrefs.isOcrEnabled(this))
-        maybeRequestCaptureAfterAccessibilityEnabled()
-        if (ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive() &&
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            maybeRequestCaptureAfterAccessibilityEnabled()
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+            ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive() &&
             !captureRecoveryScheduled && !captureRequestInFlight
         ) {
             captureRecoveryScheduled = true
@@ -122,7 +130,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(accessibilityButton, fullWidthWithTopMargin(10))
 
         ocrSwitch = SwitchCompat(this).apply {
-            text = "开启 OCR 文字识别兜底（需系统授权）"
+            text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                "开启 OCR 文字识别兜底"
+            } else {
+                "开启 OCR 文字识别兜底（需系统授权）"
+            }
             textSize = 18f
             minHeight = dp(64)
             isEnabled = true
@@ -136,7 +148,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(ocrSwitch, fullWidthWithTopMargin(24))
 
         val privacy = TextView(this).apply {
-            text = "隐私说明：OCR 仅在无障碍节点没有文字时申请单帧截图，并在本机离线识别，不保存、不上传。Android 7+ 均由系统“录制或投射内容”授权管理。"
+            text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                "隐私说明：Android 11+ 通过无障碍服务按需截取单帧，在本机离线识别，不保存、不上传聊天图像。"
+            } else {
+                "隐私说明：Android 7–10 通过系统“录制或投射内容”授权截取单帧，在本机离线识别，不保存、不上传。"
+            }
             textSize = 16f
             setTextColor(0xFF52615C.toInt())
             setPadding(0, dp(12), 0, 0)
@@ -158,13 +174,21 @@ class MainActivity : AppCompatActivity() {
                 .show()
             return
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ReaderPrefs.setOcrEnabled(this, true)
+            OcrEngineProvider.warmUp(this)
+            setOcrSwitch(true)
+            showMessage("离线 OCR 已开启，无需录屏或投屏授权")
+            return
+        }
         // Manual retry after an automatic request was denied or cancelled.
         ReaderPrefs.setScreenCaptureAutoPrompted(this, true)
         showScreenCaptureExplanation()
     }
 
     private fun maybeRequestCaptureAfterAccessibilityEnabled() {
-        if (!isReaderServiceEnabled() ||
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+            !isReaderServiceEnabled() ||
             ReaderPrefs.isOcrEnabled(this) ||
             ReaderPrefs.wasScreenCaptureAutoPrompted(this) ||
             captureAutoPromptScheduled
@@ -177,7 +201,7 @@ class MainActivity : AppCompatActivity() {
                 ReaderPrefs.wasScreenCaptureAutoPrompted(this)
             ) return@postDelayed
 
-            // All Android 7+ versions require user consent before MediaProjection can capture pixels.
+            // Android 7–10 require consent before MediaProjection can capture pixels.
             ReaderPrefs.setScreenCaptureAutoPrompted(this, true)
             requestScreenCapturePermission()
         }, CAPTURE_AUTO_PROMPT_DELAY_MS)
@@ -186,7 +210,7 @@ class MainActivity : AppCompatActivity() {
     private fun showScreenCaptureExplanation() {
         AlertDialog.Builder(this)
             .setTitle("开启离线 OCR 文字识别")
-            .setMessage("Android 7 及以上需要系统允许录制或投射屏幕，才能识别无障碍节点读不到的文字。只在点击且节点文字为空、边界有效时获取一帧，并在本机离线处理。")
+            .setMessage("Android 7–10 需要系统允许录制或投射屏幕，才能识别无障碍节点读不到的文字。只在点击且节点文字为空、边界有效时获取一帧，并在本机离线处理。")
             .setNegativeButton("取消") { _, _ -> setOcrSwitch(false) }
             .setPositiveButton("继续") { _, _ -> requestScreenCapturePermission() }
             .setOnCancelListener { setOcrSwitch(false) }
@@ -211,9 +235,11 @@ class MainActivity : AppCompatActivity() {
     private fun disableOcrFallback() {
         ReaderPrefs.setOcrEnabled(this, false)
         OcrEngineProvider.release()
-        startService(Intent(this, ScreenCaptureService::class.java).apply {
-            action = ScreenCaptureService.ACTION_STOP
-        })
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            startService(Intent(this, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_STOP
+            })
+        }
     }
 
     private fun updateAccessibilityStatus() {

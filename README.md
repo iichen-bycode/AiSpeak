@@ -5,7 +5,8 @@ Kotlin / AndroidX 应用，最低支持 Android 7.0（API 24）。先使用无�
 ## 功能与系统版本
 
 - API 24+：无障碍点击事件、节点文字遍历、系统中文 TTS，以及本地 Tesseract `chi_sim` OCR 引擎。
-- API 24+（Android 7 及以上）：节点无文字时通过 MediaProjection 获取单帧截图。用户需要在系统对话框中明确允许“录制或投射内容”；OCR 关闭后会释放会话。
+- API 24–29（Android 7–10）：节点无文字时通过 MediaProjection 获取单帧截图；用户需允许系统“录制或投射内容”。OCR 关闭后释放会话。
+- API 30+（Android 11 及以上）：通过 `AccessibilityService.takeScreenshot()` 截图，不请求 MediaProjection，也不弹“录制或投射内容”授权。
 - 所有版本都保留系统原生触控路由，不启用触摸探索或触摸事件接管。OCR 只在点击事件提供有效节点边界时裁剪识别。
 - 新版微信若同时隐藏消息文字和节点边界，服务没有安全的点击坐标可用于定位 ROI，会提示“没有识别到文字”。
 - Tesseract 离线 OCR 只在无障碍节点没有有效文字且节点边界可用时触发，并只处理该视图附近的 ROI；1.5 秒超时后丢弃结果。
@@ -16,14 +17,14 @@ Kotlin / AndroidX 应用，最低支持 Android 7.0（API 24）。先使用无�
 
 1. 使用 Android Studio 和 JDK 17 打开项目，连接 Android API 24+ 真机并构建 debug variant。
 2. 打开应用，进入系统无障碍设置，手动启用“点读助手”。
-3. 开启无障碍服务后返回应用，应用会自动显示系统屏幕捕获授权；若拒绝，可通过“OCR 文字识别兜底”开关重新申请。Android 7+ 均使用这项授权。
+3. 开启无障碍服务后返回应用。Android 7–10 会自动显示系统屏幕捕获授权；若拒绝，可通过“OCR 文字识别兜底”开关重新申请。Android 11+ 不需要这项授权。
 4. 返回目标应用，点击想朗读的内容。节点有文字时直接播报；节点文字为空且有有效边界时才截图、裁剪并离线识别。
 
 命令行构建：`gradlew.bat assembleDebug`（Windows）或 `./gradlew assembleDebug`。
 
 ## 隐私和限制
 
-- 本应用没有 Internet 权限。MediaProjection 授权由 Android 系统管理，只用于按需获取单帧 OCR 图像；应用不保存或上传聊天图像。
+- 本应用没有 Internet 权限。Android 7–10 的 MediaProjection 授权由 Android 系统管理，只用于按需获取单帧 OCR 图像；Android 11+ 使用无障碍截图。应用不保存或上传聊天图像。
 - 新版微信可能同时隐藏消息文字和节点边界。没有可靠 ROI 锚点时，应用不会改为读取整屏；这类消息可能无法朗读。
 - 为避免无障碍服务改变系统触控行为，本应用不请求触摸探索，也不接管原始触点。目标视图及其父节点边界都为空时，无法自动定位点击处；这是保留正常触控后的兼容限制。
 - 若开启服务前触控已异常，可先在系统无障碍设置中关闭“点读助手”服务，再重新安装此修复版本后开启。此版本不会请求触摸探索能力。
@@ -33,7 +34,8 @@ Kotlin / AndroidX 应用，最低支持 Android 7.0（API 24）。先使用无�
 ## 源码模块
 
 - `accessibility/`：点击事件、无障碍节点遍历和节点 ROI 锚点选择。
-- `capture/ScreenCaptureService.kt`：Android 7+ MediaProjection 授权会话、单帧 ROI 裁剪和前台服务生命周期。
+- `capture/AccessibilityScreenshotCapturer.kt`：Android 11+ 无障碍截图和 ROI 裁剪。
+- `capture/ScreenCaptureService.kt`：Android 7–10 MediaProjection 授权会话、单帧 ROI 裁剪和前台服务生命周期。
 - `ocr/`：离线 Tesseract 与结果清洗。
 - `tts/`：系统中文 TTS 播报和完成回调。
 - `MainActivity.kt`：无障碍设置引导和 OCR 开关。

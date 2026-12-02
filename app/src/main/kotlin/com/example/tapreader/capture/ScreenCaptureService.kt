@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 /**
- * Holds one user-approved MediaProjection session while the OCR setting is on.
+ * Holds the user-approved MediaProjection session for Android 7–10 OCR.
  * Captured pixels are never written to disk.
  */
 class ScreenCaptureService : Service() {
@@ -54,7 +54,9 @@ class ScreenCaptureService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            ReaderPrefs.setOcrEnabled(this@ScreenCaptureService, false)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                ReaderPrefs.setOcrEnabled(this@ScreenCaptureService, false)
+            }
             failPendingCapture(permissionRevoked = true)
             releaseProjectionResources(stopProjection = false)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -73,7 +75,9 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                ReaderPrefs.setOcrEnabled(this, false)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    ReaderPrefs.setOcrEnabled(this, false)
+                }
                 releaseProjectionResources(stopProjection = true)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)
@@ -440,7 +444,9 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "Capture service destroyed")
-        ReaderPrefs.setOcrEnabled(this, false)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            ReaderPrefs.setOcrEnabled(this, false)
+        }
         releaseProjectionResources(stopProjection = true)
         synchronized(ScreenCaptureService::class.java) {
             if (current === this) current = null

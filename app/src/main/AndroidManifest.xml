@@ -37,7 +37,7 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- MediaProjection supplies the OCR frame on all supported Android versions. -->
+        <!-- Used only on Android 7–10; Android 11+ screenshots use AccessibilityService. -->
         <service
             android:name=".capture.ScreenCaptureService"
             android:exported="false"
