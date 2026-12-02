@@ -8,7 +8,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import com.example.tapreader.capture.AccessibilityScreenshotCapturer
 import com.example.tapreader.capture.CapturedRoi
 import com.example.tapreader.capture.ScreenCaptureService
 import com.example.tapreader.core.ReaderPrefs
@@ -22,13 +21,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TextPickAccessibilityService : AccessibilityService() {
     private var lastAcceptedClickAt = 0L
     private lateinit var speech: SpeechController
-    private lateinit var screenshotCapturer: AccessibilityScreenshotCapturer
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i(TAG, "Accessibility service connected; OCR enabled=${ReaderPrefs.isOcrEnabled(this)}")
         speech = SpeechController(this)
-        screenshotCapturer = AccessibilityScreenshotCapturer(this)
         if (ReaderPrefs.isOcrEnabled(this)) OcrEngineProvider.warmUp(this)
     }
 
@@ -141,19 +138,12 @@ class TextPickAccessibilityService : AccessibilityService() {
                 speech.speak(cleaned.ifBlank { NO_TEXT })
             }
         }
-        val captureAccepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+ avoids MediaProjection consent; use the node bounds center as OCR focus.
-            val focusX = bounds.centerX()
-            val focusY = bounds.centerY()
-            screenshotCapturer.capture(bounds, targetPackage, focusX, focusY) { region, failure ->
-                onCaptured(region, failure?.name)
-            }
-            true
-        } else {
-            ScreenCaptureService.capture(bounds, targetPackage) { bitmap, failure ->
-                val region = bitmap?.let { CapturedRoi(it, it.width / 2, it.height / 2) }
-                onCaptured(region, failure?.name)
-            }
+        // All supported Android versions use the user's MediaProjection grant.
+        // Accessibility only supplies the normal click event and node bounds; no
+        // touch-exploration mode or raw touchscreen interception is requested.
+        val captureAccepted = ScreenCaptureService.capture(bounds, targetPackage) { bitmap, failure ->
+            val region = bitmap?.let { CapturedRoi(it, it.width / 2, it.height / 2) }
+            onCaptured(region, failure?.name)
         }
 
         if (!captureAccepted && callbackSent.compareAndSet(false, true)) {
