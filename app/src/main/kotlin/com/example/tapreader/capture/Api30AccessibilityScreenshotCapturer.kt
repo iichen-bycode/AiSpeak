@@ -21,18 +21,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class Api30AccessibilityScreenshotCapturer(
     private val service: AccessibilityService,
 ) {
-    fun capture(bounds: Rect, packageName: String, callback: (Bitmap?, Failure?) -> Unit) {
+    fun capture(
+        bounds: Rect,
+        packageName: String,
+        focusX: Int?,
+        focusY: Int?,
+        callback: (CapturedRoi?, Failure?) -> Unit,
+    ) {
         val mainHandler = Handler(Looper.getMainLooper())
         val completed = AtomicBoolean(false)
         val timeout = Runnable {
             if (completed.compareAndSet(false, true)) callback(null, Failure.TIMEOUT)
         }
-        fun finish(bitmap: Bitmap?, failure: Failure?) {
+        fun finish(roi: CapturedRoi?, failure: Failure?) {
             if (completed.compareAndSet(false, true)) {
                 mainHandler.removeCallbacks(timeout)
-                callback(bitmap, failure)
+                callback(roi, failure)
             } else {
-                bitmap?.recycle()
+                roi?.bitmap?.recycle()
             }
         }
         mainHandler.postDelayed(timeout, SCREENSHOT_TIMEOUT_MS)
@@ -45,11 +51,11 @@ internal class Api30AccessibilityScreenshotCapturer(
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                         val buffer = result.hardwareBuffer
                         var screen: Bitmap? = null
-                        var roi: Bitmap? = null
+                        var roi: CapturedRoi? = null
                         try {
                             screen = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                                 ?: error("Could not wrap screenshot buffer")
-                            roi = cropRoi(screen, bounds, packageName)
+                            roi = cropRoi(screen, bounds, packageName, focusX, focusY)
                         } catch (error: Exception) {
                             Log.w(TAG, "Could not crop accessibility screenshot", error)
                         } finally {
@@ -71,7 +77,13 @@ internal class Api30AccessibilityScreenshotCapturer(
         }
     }
 
-    private fun cropRoi(source: Bitmap, target: Rect, packageName: String): Bitmap {
+    private fun cropRoi(
+        source: Bitmap,
+        target: Rect,
+        packageName: String,
+        requestedFocusX: Int?,
+        requestedFocusY: Int?,
+    ): CapturedRoi {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         (service.getSystemService(AccessibilityService.WINDOW_SERVICE) as WindowManager)
@@ -88,6 +100,10 @@ internal class Api30AccessibilityScreenshotCapturer(
         val right = (roi.right * scaleX).toInt().coerceIn(left + 1, source.width)
         val bottom = (roi.bottom * scaleY).toInt().coerceIn(top + 1, source.height)
         val sourceRect = Rect(left, top, right, bottom)
+        val focusScreenX = requestedFocusX ?: target.centerX()
+        val focusScreenY = requestedFocusY ?: target.centerY()
+        val localFocusX = ((focusScreenX * scaleX).toInt() - left).coerceIn(0, sourceRect.width() - 1)
+        val localFocusY = ((focusScreenY * scaleY).toInt() - top).coerceIn(0, sourceRect.height() - 1)
         val cropped = Bitmap.createBitmap(sourceRect.width(), sourceRect.height(), Bitmap.Config.ARGB_8888)
         // ScreenshotResult wraps a HARDWARE bitmap. Software Canvas cannot draw it directly;
         // copy to a temporary software bitmap, draw only the selected ROI, then release it.
@@ -106,7 +122,7 @@ internal class Api30AccessibilityScreenshotCapturer(
         } finally {
             softwareSource.recycle()
         }
-        return cropped
+        return CapturedRoi(cropped, localFocusX, localFocusY)
     }
 
     private fun buildRoi(bounds: Rect, screenWidth: Int, screenHeight: Int, packageName: String): Rect {

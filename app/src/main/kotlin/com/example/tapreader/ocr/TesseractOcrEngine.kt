@@ -2,6 +2,7 @@ package com.example.tapreader.ocr
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import com.googlecode.tesseract.android.TessBaseAPI
@@ -37,7 +38,7 @@ class TesseractOcrEngine(context: Context) {
         }
     }
 
-    fun recognize(bitmap: Bitmap, callback: (String?) -> Unit) {
+    fun recognize(bitmap: Bitmap, callback: (OcrResult?) -> Unit) {
         if (closed) {
             bitmap.recycle()
             callback(null)
@@ -52,23 +53,32 @@ class TesseractOcrEngine(context: Context) {
 
         try {
             worker.execute {
-                var recognizedText: String? = null
+                var recognized: OcrResult? = null
                 try {
                     val api = ensureInitialized()
                     if (api != null && !bitmap.isRecycled) {
                         api.setImage(bitmap)
-                        recognizedText = api.utF8Text
-                        api.clear()
+                        try {
+                            val text = api.utF8Text.orEmpty()
+                            recognized = OcrResult(
+                                text = text,
+                                lines = readTextLines(api),
+                                imageWidth = bitmap.width,
+                                imageHeight = bitmap.height,
+                            )
+                        } finally {
+                            api.clear()
+                        }
                     }
                 } catch (_: Exception) {
-                    recognizedText = null
+                    recognized = null
                 } finally {
                     if (!bitmap.isRecycled) bitmap.recycle()
                 }
 
                 mainHandler.post {
                     mainHandler.removeCallbacks(timeout)
-                    if (delivered.compareAndSet(false, true)) callback(recognizedText)
+                    if (delivered.compareAndSet(false, true)) callback(recognized)
                 }
             }
         } catch (_: RuntimeException) {
@@ -76,6 +86,28 @@ class TesseractOcrEngine(context: Context) {
             mainHandler.removeCallbacks(timeout)
             if (delivered.compareAndSet(false, true)) callback(null)
         }
+    }
+
+    private fun readTextLines(api: TessBaseAPI): List<OcrTextLine> {
+        val iterator = api.resultIterator ?: return emptyList()
+        val lines = ArrayList<OcrTextLine>()
+        val lineLevel = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+        val paragraphLevel = TessBaseAPI.PageIteratorLevel.RIL_PARA
+        var paragraphIndex = -1
+        try {
+            iterator.begin()
+            do {
+                if (iterator.isAtBeginningOf(paragraphLevel)) paragraphIndex++
+                val text = iterator.getUTF8Text(lineLevel)?.trim().orEmpty()
+                val bounds = iterator.getBoundingRect(lineLevel)
+                if (text.isNotBlank() && !bounds.isEmpty) {
+                    lines += OcrTextLine(text, Rect(bounds), paragraphIndex.coerceAtLeast(0))
+                }
+            } while (iterator.next(lineLevel))
+        } finally {
+            iterator.delete()
+        }
+        return lines
     }
 
     private fun ensureInitialized(): TessBaseAPI? {

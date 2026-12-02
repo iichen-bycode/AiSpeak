@@ -20,9 +20,12 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.example.tapreader.capture.AccessibilityScreenshotCapturer
+import com.example.tapreader.capture.CapturedRoi
 import com.example.tapreader.capture.ScreenCaptureService
 import com.example.tapreader.core.ReaderPrefs
 import com.example.tapreader.ocr.OcrEngineProvider
+import com.example.tapreader.ocr.OcrResult
+import com.example.tapreader.ocr.OcrTextLine
 import com.example.tapreader.ocr.OcrTextCleaner
 import com.example.tapreader.tts.SpeechController
 import java.util.concurrent.atomic.AtomicBoolean
@@ -172,7 +175,7 @@ class TextPickAccessibilityService : AccessibilityService() {
         if (source == null) {
             Log.w(TAG, "Click event has no source node; touchPointAvailable=${touchPoint != null}")
             if (touchPoint != null) {
-                handleOcrFallback(boundsAroundTouch(touchPoint), targetPackage)
+                handleOcrFallback(boundsAroundTouch(touchPoint), targetPackage, touchPoint)
             } else {
                 speech.speak(NO_TEXT)
             }
@@ -211,10 +214,10 @@ class TextPickAccessibilityService : AccessibilityService() {
             touchPoint != null -> boundsAroundTouch(touchPoint)
             else -> Rect()
         }
-        handleOcrFallback(bounds, targetPackage)
+        handleOcrFallback(bounds, targetPackage, touchPoint)
     }
 
-    private fun handleOcrFallback(bounds: Rect, targetPackage: String) {
+    private fun handleOcrFallback(bounds: Rect, targetPackage: String, touchPoint: TouchPoint?) {
         if (!ReaderPrefs.isOcrEnabled(this)) {
             Log.i(TAG, "No node text; OCR is disabled")
             speech.speak(NO_TEXT)
@@ -230,8 +233,8 @@ class TextPickAccessibilityService : AccessibilityService() {
         ocr.warmUp()
         val callbackSent = AtomicBoolean(false)
         val captureStartedAt = SystemClock.elapsedRealtime()
-        val onCaptured: (Bitmap?, String?) -> Unit = captured@ { bitmap, failure ->
-            if (bitmap == null) {
+        val onCaptured: (CapturedRoi?, String?) -> Unit = captured@ { region, failure ->
+            if (region == null) {
                 Log.w(
                     TAG,
                     "Screenshot returned no bitmap; failure=$failure, " +
@@ -247,6 +250,7 @@ class TextPickAccessibilityService : AccessibilityService() {
                 }
                 return@captured
             }
+            val bitmap = region.bitmap
             Log.i(
                 TAG,
                 "Screenshot returned ROI ${bitmap.width}x${bitmap.height}; " +
@@ -261,24 +265,28 @@ class TextPickAccessibilityService : AccessibilityService() {
             val ocrStartedAt = SystemClock.elapsedRealtime()
             ocr.recognize(bitmap) { result ->
                 if (!callbackSent.compareAndSet(false, true)) return@recognize
-                val cleaned = OcrTextCleaner.clean(result.orEmpty())
+                val cleaned = selectTextAtFocus(result, region.focusX, region.focusY)
                 Log.i(
                     TAG,
                     "OCR completed; recognizedTextPresent=${cleaned.isNotBlank()}, " +
-                        "length=${cleaned.length}, elapsedMs=${SystemClock.elapsedRealtime() - ocrStartedAt}",
+                        "length=${cleaned.length}, focusedLineCount=${result?.lines?.size ?: 0}, " +
+                        "elapsedMs=${SystemClock.elapsedRealtime() - ocrStartedAt}",
                 )
                 speech.speak(cleaned.ifBlank { NO_TEXT })
             }
         }
         val captureAccepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android 11+ avoids MediaProjection consent; API 33+ coordinates anchor the ROI when WeChat bounds are empty.
-            screenshotCapturer.capture(bounds, targetPackage) { bitmap, failure ->
-                onCaptured(bitmap, failure?.name)
+            val focusX = touchPoint?.x ?: bounds.centerX()
+            val focusY = touchPoint?.y ?: bounds.centerY()
+            screenshotCapturer.capture(bounds, targetPackage, focusX, focusY) { region, failure ->
+                onCaptured(region, failure?.name)
             }
             true
         } else {
             ScreenCaptureService.capture(bounds, targetPackage) { bitmap, failure ->
-                onCaptured(bitmap, failure?.name)
+                val region = bitmap?.let { CapturedRoi(it, it.width / 2, it.height / 2) }
+                onCaptured(region, failure?.name)
             }
         }
 
@@ -287,6 +295,70 @@ class TextPickAccessibilityService : AccessibilityService() {
             speech.speak(NO_FALLBACK)
         }
     }
+
+    private fun selectTextAtFocus(result: OcrResult?, focusX: Int, focusY: Int): String {
+        if (result == null) return ""
+        if (result.lines.isEmpty()) {
+            val fallback = OcrTextCleaner.clean(result.text)
+            return fallback.takeIf { it.lineSequence().count(String::isNotBlank) == 1 }.orEmpty()
+        }
+
+        val candidates = result.lines.mapIndexedNotNull { index, line ->
+            val text = OcrTextCleaner.clean(line.text).replace('\n', ' ').trim()
+            if (text.isBlank() || line.bounds.isEmpty) null else IndexedOcrLine(index, line, text)
+        }
+        if (candidates.isEmpty()) return ""
+
+        // OCR may see several bubbles in the surrounding ROI. Anchor on the line
+        // geometrically closest to the original tap instead of reading the full crop.
+        val anchor = candidates.minByOrNull { distanceToRect(focusX, focusY, it.line.bounds) } ?: return ""
+        val anchorDistance = distanceToRect(focusX, focusY, anchor.line.bounds)
+        val maxDistance = maxOf(42f, minOf(anchor.line.bounds.height() * 1.6f, result.imageHeight * 0.22f))
+        if (anchorDistance > maxDistance) return ""
+
+        val sorted = candidates.sortedWith(
+            compareBy<IndexedOcrLine> { it.line.bounds.top }.thenBy { it.line.bounds.left }
+        )
+        val anchorPosition = sorted.indexOfFirst { it.index == anchor.index }
+        if (anchorPosition < 0) return anchor.text
+
+        var first = anchorPosition
+        while (first > 0 && areWrappedLines(sorted[first - 1].line, sorted[first].line, result.imageWidth)) first--
+        var last = anchorPosition
+        while (last < sorted.lastIndex && areWrappedLines(sorted[last].line, sorted[last + 1].line, result.imageWidth)) last++
+
+        return OcrTextCleaner.clean(sorted.subList(first, last + 1).joinToString("\n") { it.text })
+    }
+
+    private fun areWrappedLines(previous: OcrTextLine, next: OcrTextLine, imageWidth: Int): Boolean {
+        if (previous.paragraphIndex != next.paragraphIndex) return false
+        val verticalGap = next.bounds.top - previous.bounds.bottom
+        val maxVerticalGap = maxOf(14, (maxOf(previous.bounds.height(), next.bounds.height()) * 1.25f).toInt())
+        if (verticalGap < 0 || verticalGap > maxVerticalGap) return false
+
+        val horizontalGap = maxOf(
+            0,
+            maxOf(previous.bounds.left, next.bounds.left) - minOf(previous.bounds.right, next.bounds.right),
+        )
+        val leftAlignmentDelta = kotlin.math.abs(previous.bounds.left - next.bounds.left)
+        return horizontalGap <= maxOf(28, imageWidth / 18) && leftAlignmentDelta <= imageWidth / 6
+    }
+
+    private fun distanceToRect(x: Int, y: Int, rect: Rect): Float {
+        val dx = when {
+            x < rect.left -> (rect.left - x).toFloat()
+            x > rect.right -> (x - rect.right).toFloat()
+            else -> 0f
+        }
+        val dy = when {
+            y < rect.top -> (rect.top - y).toFloat()
+            y > rect.bottom -> (y - rect.bottom).toFloat()
+            else -> 0f
+        }
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    private data class IndexedOcrLine(val index: Int, val line: OcrTextLine, val text: String)
 
     private fun takeRecentTouchPoint(now: Long): TouchPoint? {
         val candidate = recentTouchPoint ?: return null
