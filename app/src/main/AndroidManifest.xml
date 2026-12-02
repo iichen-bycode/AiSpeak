@@ -37,6 +37,7 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Used only on Android 7–10; Android 11+ uses AccessibilityService.takeScreenshot. -->
         <service
             android:name=".capture.ScreenCaptureService"
             android:exported="false"

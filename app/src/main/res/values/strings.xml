@@ -4,5 +4,5 @@
     <string name="accessibility_service_description">读取点击视图文字；文字不可访问时，在 OCR 开启的情况下使用本机离线识别并语音播报。</string>
     <string name="capture_channel_name">离线文字识别</string>
     <string name="capture_notification_title">点读助手正在等待识别</string>
-    <string name="capture_notification_text">屏幕内容只在本机临时处理，关闭 OCR 开关即可停止。</string>
+    <string name="capture_notification_text">屏幕图像只在本机临时处理，关闭 OCR 开关即可停止。</string>
 </resources>

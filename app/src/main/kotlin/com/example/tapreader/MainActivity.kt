@@ -2,6 +2,7 @@ package com.example.tapreader
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.os.Build
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -43,7 +44,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 ContextCompat.startForegroundService(this, serviceIntent)
                 setOcrSwitch(true)
-                showMessage("本地 OCR 兜底已开启")
+                showMessage("离线 OCR 已开启")
             } else {
                 ReaderPrefs.setOcrEnabled(this, false)
                 setOcrSwitch(false)
@@ -60,15 +61,17 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateAccessibilityStatus()
         setOcrSwitch(ReaderPrefs.isOcrEnabled(this))
-        // A MediaProjection grant is process/session-bound. After the app process
-        // is killed or replaced, a persisted preference alone must not claim OCR is active.
-        mainHandler.postDelayed({
-            if (!isFinishing && ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive()) {
-                ReaderPrefs.setOcrEnabled(this, false)
-                setOcrSwitch(false)
-                showMessage("屏幕捕获已停止，请重新开启 OCR 兜底")
-            }
-        }, SESSION_STATE_CHECK_DELAY_MS)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+            ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive()
+        ) {
+            mainHandler.postDelayed({
+                if (!isFinishing && ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive()) {
+                    ReaderPrefs.setOcrEnabled(this, false)
+                    setOcrSwitch(false)
+                    showMessage("屏幕捕获已停止，请重新开启 OCR 兜底")
+                }
+            }, SESSION_STATE_CHECK_DELAY_MS)
+        }
     }
 
     private fun buildScreen() {
@@ -111,20 +114,25 @@ class MainActivity : AppCompatActivity() {
         root.addView(accessibilityButton, fullWidthWithTopMargin(10))
 
         ocrSwitch = SwitchCompat(this).apply {
-            text = "开启 OCR 文字识别兜底"
+            text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                "开启 OCR 文字识别兜底"
+            } else {
+                "开启 OCR 文字识别兜底（需系统授权）"
+            }
             textSize = 18f
             minHeight = dp(64)
+            isEnabled = true
             setPadding(0, dp(8), 0, dp(8))
             setOnCheckedChangeListener { _, checked ->
                 if (updatingSwitch) return@setOnCheckedChangeListener
-                if (checked) requestOcrPermission()
-                else stopOcrCapture()
+                if (checked) enableOcrFallback()
+                else disableOcrFallback()
             }
         }
         root.addView(ocrSwitch, fullWidthWithTopMargin(24))
 
         val privacy = TextView(this).apply {
-            text = "隐私说明：OCR 在本机离线运行。屏幕帧仅用于裁剪识别，不保存、不上传。开启期间系统会显示屏幕捕获状态提示。"
+            text = "隐私说明：OCR 仅在节点没有文字时处理单帧并在本机离线识别，不保存、不上传。Android 7–10 需要系统屏幕捕获授权；Android 11 及以上通过无障碍截图，不弹录制或投射授权。"
             textSize = 16f
             setTextColor(0xFF52615C.toInt())
             setPadding(0, dp(12), 0, 0)
@@ -133,7 +141,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private fun requestOcrPermission() {
+    private fun enableOcrFallback() {
         if (!isReaderServiceEnabled()) {
             setOcrSwitch(false)
             AlertDialog.Builder(this)
@@ -146,32 +154,34 @@ class MainActivity : AppCompatActivity() {
                 .show()
             return
         }
-
-        val projectionManager =
-            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        AlertDialog.Builder(this)
-            .setTitle("允许本机识别屏幕文字")
-            .setMessage("仅在无障碍节点没有文字时才会进行离线 OCR。Android 会要求你确认屏幕捕获。")
-            .setNegativeButton("取消") { _, _ ->
-                setOcrSwitch(false)
-                showMessage("未开启屏幕捕获权限，OCR 兜底已关闭")
-            }
-            .setPositiveButton("继续") { _, _ ->
-                projectionPermission.launch(projectionManager.createScreenCaptureIntent())
-            }
-            .setOnCancelListener {
-                setOcrSwitch(false)
-                showMessage("未开启屏幕捕获权限，OCR 兜底已关闭")
-            }
-            .show()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            AlertDialog.Builder(this)
+                .setTitle("开启离线 OCR 文字识别")
+                .setMessage("Android 7–10 需要系统允许截取屏幕，才能识别无障碍节点读不到的文字。只在点击且节点文字为空时获取一帧，并在本机离线处理。")
+                .setNegativeButton("取消") { _, _ -> setOcrSwitch(false) }
+                .setPositiveButton("继续") { _, _ ->
+                    projectionPermission.launch(projectionManager.createScreenCaptureIntent())
+                }
+                .setOnCancelListener { setOcrSwitch(false) }
+                .show()
+            return
+        }
+        ReaderPrefs.setOcrEnabled(this, true)
+        OcrEngineProvider.warmUp(this)
+        setOcrSwitch(true)
+        showMessage("本机 OCR 已开启，无需录屏或投屏授权")
     }
 
-    private fun stopOcrCapture() {
+    private fun disableOcrFallback() {
         ReaderPrefs.setOcrEnabled(this, false)
         OcrEngineProvider.release()
-        startService(Intent(this, ScreenCaptureService::class.java).apply {
-            action = ScreenCaptureService.ACTION_STOP
-        })
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            startService(Intent(this, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_STOP
+            })
+        }
     }
 
     private fun updateAccessibilityStatus() {
@@ -237,4 +247,5 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val SESSION_STATE_CHECK_DELAY_MS = 1_500L
     }
+
 }
