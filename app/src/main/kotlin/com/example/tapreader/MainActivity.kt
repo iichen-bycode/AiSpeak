@@ -30,10 +30,12 @@ class MainActivity : AppCompatActivity() {
     private var updatingSwitch = false
     private var captureAutoPromptScheduled = false
     private var captureRecoveryScheduled = false
+    private var captureRequestInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val projectionPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            captureRequestInFlight = false
             val data = result.data
             if (result.resultCode == Activity.RESULT_OK && data != null) {
                 ReaderPrefs.setScreenCaptureAutoPrompted(this, true)
@@ -64,14 +66,17 @@ class MainActivity : AppCompatActivity() {
         updateAccessibilityStatus()
         setOcrSwitch(ReaderPrefs.isOcrEnabled(this))
         maybeRequestCaptureAfterAccessibilityEnabled()
-        if (ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive() && !captureRecoveryScheduled) {
+        if (ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive() &&
+            !captureRecoveryScheduled && !captureRequestInFlight
+        ) {
             captureRecoveryScheduled = true
             mainHandler.postDelayed({
                 captureRecoveryScheduled = false
-                if (!isFinishing && ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive()) {
-                    ReaderPrefs.setOcrEnabled(this, false)
-                    setOcrSwitch(false)
-                    showMessage("屏幕捕获已停止，请重新开启 OCR 兜底")
+                if (!isFinishing && ReaderPrefs.isOcrEnabled(this) && !ScreenCaptureService.isSessionActive() &&
+                    !captureRequestInFlight
+                ) {
+                    showMessage("屏幕捕获会话已失效，请重新授权")
+                    requestScreenCapturePermission()
                 }
             }, SESSION_STATE_CHECK_DELAY_MS)
         }
@@ -174,7 +179,7 @@ class MainActivity : AppCompatActivity() {
 
             // All Android 7+ versions require user consent before MediaProjection can capture pixels.
             ReaderPrefs.setScreenCaptureAutoPrompted(this, true)
-            launchScreenCapturePermission()
+            requestScreenCapturePermission()
         }, CAPTURE_AUTO_PROMPT_DELAY_MS)
     }
 
@@ -183,15 +188,24 @@ class MainActivity : AppCompatActivity() {
             .setTitle("开启离线 OCR 文字识别")
             .setMessage("Android 7 及以上需要系统允许录制或投射屏幕，才能识别无障碍节点读不到的文字。只在点击且节点文字为空、边界有效时获取一帧，并在本机离线处理。")
             .setNegativeButton("取消") { _, _ -> setOcrSwitch(false) }
-            .setPositiveButton("继续") { _, _ -> launchScreenCapturePermission() }
+            .setPositiveButton("继续") { _, _ -> requestScreenCapturePermission() }
             .setOnCancelListener { setOcrSwitch(false) }
             .show()
     }
 
-    private fun launchScreenCapturePermission() {
-        val projectionManager =
-            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionPermission.launch(projectionManager.createScreenCaptureIntent())
+    private fun requestScreenCapturePermission() {
+        if (captureRequestInFlight) return
+        try {
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            captureRequestInFlight = true
+            projectionPermission.launch(projectionManager.createScreenCaptureIntent())
+        } catch (error: RuntimeException) {
+            captureRequestInFlight = false
+            ReaderPrefs.setOcrEnabled(this, false)
+            setOcrSwitch(false)
+            showMessage("无法开启文字识别兜底")
+        }
     }
 
     private fun disableOcrFallback() {
