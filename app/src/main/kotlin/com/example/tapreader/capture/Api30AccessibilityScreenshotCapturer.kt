@@ -89,7 +89,23 @@ internal class Api30AccessibilityScreenshotCapturer(
         val bottom = (roi.bottom * scaleY).toInt().coerceIn(top + 1, source.height)
         val sourceRect = Rect(left, top, right, bottom)
         val cropped = Bitmap.createBitmap(sourceRect.width(), sourceRect.height(), Bitmap.Config.ARGB_8888)
-        Canvas(cropped).drawBitmap(source, sourceRect, Rect(0, 0, cropped.width, cropped.height), null)
+        // ScreenshotResult wraps a HARDWARE bitmap. Software Canvas cannot draw it directly;
+        // copy to a temporary software bitmap, draw only the selected ROI, then release it.
+        val softwareSource = source.copy(Bitmap.Config.ARGB_8888, false)
+            ?: error("Could not copy hardware screenshot to software bitmap")
+        try {
+            Canvas(cropped).drawBitmap(
+                softwareSource,
+                sourceRect,
+                Rect(0, 0, cropped.width, cropped.height),
+                null,
+            )
+        } catch (error: Exception) {
+            cropped.recycle()
+            throw error
+        } finally {
+            softwareSource.recycle()
+        }
         return cropped
     }
 

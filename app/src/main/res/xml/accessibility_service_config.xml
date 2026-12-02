@@ -3,6 +3,7 @@
     android:accessibilityFeedbackType="feedbackSpoken"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
+    android:canRequestTouchExplorationMode="true"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="50"
     android:settingsActivity="com.example.tapreader.MainActivity" />
