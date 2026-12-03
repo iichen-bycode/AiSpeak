@@ -8,10 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.accessibility.AccessibilityManager
@@ -26,6 +28,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import com.example.tapreader.accessibility.TapReaderAccessibilityService
 import com.example.tapreader.capture.ScreenCaptureService
 import com.example.tapreader.core.ReaderPrefs
@@ -36,6 +39,7 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
     private lateinit var accessibilityIndicator: WindmillIndicatorView
     private lateinit var ocrSwitch: SwitchCompat
+    private lateinit var batteryOptimizationStatus: TextView
     private var updatingSwitch = false
     private var accessibilitySettingsAutoOpened = false
     private var accessibilitySettingsLaunchInFlight = false
@@ -72,6 +76,16 @@ class MainActivity : AppCompatActivity() {
             if (!granted) {
                 showMessage("未允许通知权限，后台服务仍会运行，但通知栏不会显示服务状态")
             }
+            mainHandler.post {
+                if (!isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    maybeRequestBatteryOptimizationExemption()
+                }
+            }
+        }
+
+    private val batteryOptimizationExemptionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            updateBatteryOptimizationStatus()
         }
 
     private val accessibilitySettingsLauncher =
@@ -96,8 +110,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateAccessibilityStatus()
+        updateBatteryOptimizationStatus()
         maybeOpenAccessibilitySettingsOnEntry()
-        maybeRequestNotificationPermission()
+        val notificationPermissionRequestLaunched = maybeRequestNotificationPermission()
+        if (!notificationPermissionRequestLaunched) maybeRequestBatteryOptimizationExemption()
         setOcrSwitch(ReaderPrefs.isOcrEnabled(this))
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             maybeRequestCaptureAfterAccessibilityEnabled()
@@ -135,16 +151,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun maybeRequestNotificationPermission() {
+    private fun maybeRequestNotificationPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             !isReaderServiceEnabled() ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED ||
             ReaderPrefs.wasNotificationPermissionPrompted(this)
-        ) return
+        ) return false
 
         ReaderPrefs.setNotificationPermissionPrompted(this, true)
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        return true
     }
 
     private fun buildScreen() {
@@ -192,6 +209,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
         root.addView(ocrSwitch, fullWidthWithTopMargin(24))
+
+        batteryOptimizationStatus = TextView(this).apply {
+            textSize = 16f
+            setTextColor(0xFF17352F.toInt())
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            minHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        root.addView(batteryOptimizationStatus, fullWidthWithTopMargin(8))
+
+        val batteryOptimizationHint = TextView(this).apply {
+            text = getString(R.string.battery_optimization_status_hint)
+            textSize = 14f
+            setTextColor(0xFF52615C.toInt())
+        }
+        root.addView(batteryOptimizationHint, fullWidth())
+        updateBatteryOptimizationStatus()
 
         val speechRateLabel = TextView(this).apply {
             textSize = 20f
@@ -330,6 +364,52 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateAccessibilityStatus() {
         setAccessibilityUiEnabled(isReaderServiceEnabled())
+    }
+
+    private fun maybeRequestBatteryOptimizationExemption() {
+        if (!::batteryOptimizationStatus.isInitialized) return
+
+        if (!isReaderServiceEnabled()) {
+            ReaderPrefs.setBatteryOptimizationRequestAttempted(this, false)
+            updateBatteryOptimizationStatus()
+            return
+        }
+
+        if (isBatteryOptimizationExempt()) {
+            updateBatteryOptimizationStatus()
+            return
+        }
+
+        updateBatteryOptimizationStatus()
+        if (ReaderPrefs.wasBatteryOptimizationRequestAttempted(this)) return
+
+        // Persist before launching so returning from a denied request cannot reopen it immediately.
+        ReaderPrefs.setBatteryOptimizationRequestAttempted(this, true)
+        val requestIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        try {
+            batteryOptimizationExemptionLauncher.launch(requestIntent)
+        } catch (error: RuntimeException) {
+            showMessage(getString(R.string.battery_optimization_request_failed))
+        }
+    }
+
+    private fun updateBatteryOptimizationStatus() {
+        if (!::batteryOptimizationStatus.isInitialized) return
+        batteryOptimizationStatus.setText(
+            if (isBatteryOptimizationExempt()) {
+                R.string.battery_optimization_status_exempt
+            } else {
+                R.string.battery_optimization_status_not_exempt
+            },
+        )
+    }
+
+    private fun isBatteryOptimizationExempt(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return powerManager.isIgnoringBatteryOptimizations(packageName)
     }
 
     private fun setAccessibilityUiEnabled(enabled: Boolean) {

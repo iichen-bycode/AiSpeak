@@ -9,6 +9,7 @@ object ReaderPrefs {
     private const val KEY_SPEECH_RATE = "speech_rate"
     private const val KEY_SCREEN_CAPTURE_AUTO_PROMPTED = "screen_capture_auto_prompted"
     private const val KEY_NOTIFICATION_PERMISSION_PROMPTED = "notification_permission_prompted"
+    private const val KEY_BATTERY_OPTIMIZATION_REQUEST_ATTEMPTED = "battery_optimization_request_attempted"
 
     const val SPEECH_RATE_MIN = 0.5f
     const val SPEECH_RATE_MAX = 2.0f
@@ -67,6 +68,17 @@ object ReaderPrefs {
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, prompted)
+            .apply()
+    }
+
+    fun wasBatteryOptimizationRequestAttempted(context: Context): Boolean =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BATTERY_OPTIMIZATION_REQUEST_ATTEMPTED, false)
+
+    fun setBatteryOptimizationRequestAttempted(context: Context, attempted: Boolean) {
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BATTERY_OPTIMIZATION_REQUEST_ATTEMPTED, attempted)
             .apply()
     }
 

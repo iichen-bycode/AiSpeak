@@ -266,6 +266,7 @@ class TapReaderAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         clearActiveInstance()
         stopKeepAliveNotification()
+        ReaderPrefs.setBatteryOptimizationRequestAttempted(this, false)
         return super.onUnbind(intent)
     }
 
